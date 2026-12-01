@@ -28,3 +28,4 @@
 | `frontend/`   | 前端应用   |
 | `deploy/`     | 部署配置   |
 | `docs/`       | 项目文档   |
+| `spec/`       | Spec Coding 文档 |
