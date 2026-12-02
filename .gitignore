@@ -16,7 +16,6 @@ dist/
 # Environment
 .env
 .env.*
-!.env.example
 
 # Logs
 logs/
@@ -25,3 +24,6 @@ logs/
 # OS
 .DS_Store
 Thumbs.db
+
+# Agent 本地记忆
+.workbuddy/

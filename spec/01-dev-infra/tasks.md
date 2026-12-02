@@ -16,8 +16,8 @@ plan: ./plan.md
 
 上游：REQ-001 / DSN-001
 依赖：TASK-001-01
-允许改动范围：`deploy/.env.example`（新建）、`deploy/rocketmq/broker.conf`（新建）
-内容：`.env.example` 提供 `MYSQL_ROOT_PASSWORD`、`MYSQL_DATABASE`；`broker.conf` 写入 `brokerIP1`、`namesrvAddr` 与镜像默认项。
+允许改动范围：`deploy/properties/*.properties`（新建）、`deploy/rocketmq/broker.conf`（新建）
+内容：`mysql.properties` 提供 `MYSQL_ROOT_PASSWORD`、`MYSQL_DATABASE`，`redis.properties` 提供 `REDIS_PASSWORD`；`broker.conf` 写入 `brokerIP1`、`namesrvAddr` 与镜像默认项。
 验收：TC-001-02、TC-001-07、TC-001-09
 状态：done
 
@@ -26,7 +26,7 @@ plan: ./plan.md
 上游：REQ-001 / DSN-001
 依赖：TASK-001-01、TASK-001-02
 允许改动范围：`spec/01-dev-infra/tasks.md`、`spec/shared/GLOBAL.md`、`.workbuddy/memory/2026-12-02.md`
-内容：生成临时 `.env`（不入库），config 校验、起容器、逐条验收 TC-001-03~09；回填任务状态、更新 GLOBAL.md 阶段边界、记录日志。
+内容：准备 `deploy/properties/*.properties` 凭据，config 校验、起容器、逐条验收 TC-001-03~09；回填任务状态、更新 GLOBAL.md 阶段边界、记录日志。
 验收：TC-001-03、TC-001-04、TC-001-05、TC-001-06、TC-001-07、TC-001-08、TC-001-09
 状态：done
 
@@ -99,7 +99,7 @@ plan: ./plan.md
 依赖：TASK-001-07
 允许改动范围：`scripts/docker-stop.sh`、`deploy/README.md`、`spec/01-dev-infra/`
 内容：停止脚本由 `down` 改为 `down -v`，容器与 named volume 一并删除，不保留数据；同步 R4、边界条件、TC-001-08、TC-001-14 与连接手册。
-验收：执行脚本后 `docker volume ls` 无 `claim-infra_*` 卷；再次启动 MySQL 按 `.env` 当前密码重新初始化，旧密码返回 `Access denied`。
+验收：执行脚本后 `docker volume ls` 无 `claim-infra_*` 卷；再次启动 MySQL 按 `mysql.properties` 当前密码重新初始化，旧密码返回 `Access denied`。
 状态：superseded by TASK-001-12（`-v` 挂在停机脚本上，例行停机即清库，破坏性动作与高频动作耦合；R4 已改为停机保数据、清库独立脚本）
 
 ### TASK-001-12 拆分停机与清库脚本
@@ -119,3 +119,12 @@ plan: ./plan.md
 内容：按 R5 去掉宿主机端口偏移：claim-db `3306:3306`、claim-redis `127.0.0.1:6379:6379`；namesrv/broker/dashboard 原本同值，不变。同步端口表、连接手册中的客户端命令与 JDBC/Redis 配置、TC-001-04、TC-001-05。
 验收：TC-001-04、TC-001-05、TC-001-13
 状态：done
+
+### TASK-001-14 凭据按组件拆为 properties 并修复 dashboard 登录
+
+上游：REQ-001 / DSN-001
+依赖：TASK-001-08、TASK-001-13
+允许改动范围：`deploy/docker-compose.yml`、`deploy/properties/`（新建）、`deploy/rocketmq/dashboard-entrypoint.sh`（新建）、`scripts/docker-start.sh`、`deploy/README.md`、`spec/01-dev-infra/`、`.gitignore`
+内容：按 R3 删除 `.env` / `.env.example`，改为 `deploy/properties/{mysql,redis,rocketmq}.properties` 按组件存放本地开发凭据，compose 经 `env_file` 注入；Redis 增加 `requirepass` 并同步健康检查；按 R13 设 `ROCKETMQ_CONFIG_LOGINREQUIRED=true`，新增入口脚本用 `rocketmq.properties` 账号生成 `users.properties` 后启动，修复 2.1.0 `loginRequired=false` 时登录接口 NPE；同步 README 与 spec / plan。
+验收：TC-001-02、TC-001-05、TC-001-09、TC-001-13、TC-001-15
+状态：done（实测：`docker compose config` 通过；Redis 带密码返回 PONG、不带密码返回 NOAUTH；dashboard 登录返回 `loginUserRole:1` 且 `cluster/list.query` 的 `brokerActive` 为 `true`；五个常驻容器 healthy）
