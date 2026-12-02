@@ -1,0 +1,93 @@
+# 本地开发基础设施编排（Docker Compose）
+
+spec_id: REQ-001
+状态：draft
+优先级：基础设施前置项
+对应分支：01-dev-infra
+
+## 目标
+
+用一份 `docker-compose.yml` 提供本地开发所需的三个中间件：claim-db（MySQL）、redis、rocketmq。一次 `docker compose up -d` 起齐全套，开发者不各自拼装镜像与参数。
+
+## 背景与约束
+
+- 架构文档 `docs/arch/claim-application-service.md` 已确定技术栈含 MySQL、Redis、RocketMQ，但未定版本、端口、凭据与编排方式。
+- `GLOBAL.md` 把 Docker Compose 列为「未引入」，并把「数据库与迁移方式」列为未确定项。本需求只交付**容器编排与连接参数**；业务库表、schema 迁移不在范围内。
+- 本机已缓存所需镜像，版本在本需求中锁定，避免 `latest` 导致环境漂移。
+- 凭据不入库：仓库只提交 `.env.example`，真实 `.env` 由 `.gitignore` 排除（现有规则已覆盖）。
+
+## 业务规则
+
+R1：三个逻辑服务必须是 `claim-db`、`redis`、`rocketmq`；其中 RocketMQ 由 `rocketmq-namesrv` 与 `rocketmq-broker` 两个容器组成，对外仍视为一个中间件。
+
+R2：镜像必须锁到具体 tag，不得使用 `latest` 或无 tag。取值见 `plan.md` 版本表。
+
+R3：所有密码/凭据只能从 `${VAR}` 环境变量注入；compose 文件不得出现明文密码字面量。缺失必填变量时 `docker compose config` 必须报错退出。
+
+R4：数据必须落在 named volume；`docker compose down`（不带 `-v`）后重新 up，数据仍然存在。
+
+R5：宿主机端口固定为：claim-db 13306、redis 16379、namesrv 9876、broker 10911 + 10909。这些端口在验收前必须处于空闲。
+
+R6：每个服务必须有 healthcheck；`docker compose up -d` 后 120 秒内全部达到 healthy。
+
+R7：broker 必须把 `brokerIP1` 设为 `127.0.0.1`，使宿主机上的 Java 客户端从 namesrv 拿到可达的 broker 地址。
+
+R8：所有容器接入同一个自定义 bridge 网络，容器间必须用**完整服务名**互访（broker 用 `rocketmq-namesrv:9876` 找 namesrv），不依赖 host 网络；不得使用 `namesrv` 这类缩写在 compose 网络中查不到、会落到外部 DNS 的名称。
+
+R9：restart 策略统一为 `unless-stopped`。
+
+R10：RocketMQ 两个卷必须由一次性 init 容器先 `chown` 到 uid/gid 3000，namesrv 与 broker 均在 init 成功退出后才启动。不得改用 `user: root` 运行 RocketMQ 服务规避权限问题。
+
+## 边界条件
+
+| 场景 | 期望行为 |
+| --- | --- |
+| 缺少 `.env` 或必填变量为空 | `docker compose config` 非 0 退出，并提示具体变量名 |
+| 宿主机端口被占用 | `docker compose up -d` 报端口冲突，不静默改端口 |
+| `docker compose down` 后重新 up | 卷数据保留，MySQL 中原库仍在 |
+| `docker compose down -v` | 卷被删除，数据不可恢复（属显式破坏性操作） |
+| RocketMQ broker 先于 namesrv 就绪 | broker 依赖 namesrv healthy 后才启动，不出现启动即连不上 |
+| 客户端运行在宿主机 | 从 namesrv 拿到 `127.0.0.1:10911`，经端口映射可连 |
+| 客户端运行在 compose 网络内的其他容器 | 从 namesrv 拿到 `127.0.0.1:10911`，指向该容器自身而非 broker，连不上；本期不支持此场景，应用接入时需另定 broker 地址策略 |
+
+## 本期范围
+
+做：
+
+1. `deploy/docker-compose.yml`：三个服务的完整编排。
+2. `deploy/.env.example`：必填变量模板与注释。
+3. `deploy/rocketmq/broker.conf`：broker 的 `brokerIP1` 等最小配置。
+4. 对应的 spec / plan / tasks 文档。
+
+不做：
+
+1. 业务库表与 schema 迁移脚本（归属：后续数据库需求）。
+2. RocketMQ 控制台 dashboard（`apacherocketmq/rocketmq-dashboard` 镜像虽已缓存，本期不引入）。
+3. 生产环境参数（密码强度、TLS、鉴权、资源限制、多副本）。
+4. 应用服务接入 compose（五个业务服务尚未建工程）。
+5. 集群化（MySQL 主从、Redis 哨兵/集群、RocketMQ 多 master）。
+
+## 验收标准
+
+TC-001-01：`docker compose -f deploy/docker-compose.yml config` 在提供 `.env` 后退出码为 0，输出含 `claim-db`、`redis`、`rocketmq-init`、`rocketmq-namesrv`、`rocketmq-broker` 五个服务（init 为一次性容器）。
+
+TC-001-02：删除/清空 `.env` 中必填变量后 `docker compose config` 退出码非 0，且错误输出包含缺失变量名。
+
+TC-001-03：`docker compose up -d` 后 120 秒内 `docker compose ps` 显示四个常驻服务状态均为 `healthy`，`rocketmq-init` 状态为 `Exited (0)`。
+
+TC-001-04：宿主机执行 `mysql -h127.0.0.1 -P13306 -uroot -p<env密码> -e 'SHOW DATABASES;'` 可列出 `claim_db`。
+
+TC-001-05：`redis-cli -h 127.0.0.1 -p 16379 PING` 返回 `PONG`。
+
+TC-001-06：namesrv 9876 与 broker 10911 端口在宿主机可连通（TCP 建连成功）。
+
+TC-001-07：broker 容器内生效配置中 `brokerIP1 = 127.0.0.1`，且 broker 已向 namesrv 注册（namesrv 日志或 broker 启动日志可见注册成功）。
+
+TC-001-08：`docker compose down` 后重新 `up -d`，TC-001-04 中的库仍存在；`docker volume ls` 显示 compose 定义的卷名。
+
+TC-001-09：`git check-ignore deploy/.env` 命中，且仓库中无明文密码字面量（`grep` 检查 compose 与 conf 文件）。
+
+## 待确认
+
+1. 生产/测试环境是否复用同一套 compose，还是另起 profile —— 不阻塞本期，本期只交付本地开发编排。
+2. 是否需要 RocketMQ dashboard —— 已列入「不做」，如后续需要另开需求。

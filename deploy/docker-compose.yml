@@ -1,0 +1,118 @@
+name: claim-infra
+
+services:
+  claim-db:
+    image: mysql:8.4.13
+    container_name: claim-db
+    restart: unless-stopped
+    ports:
+      - "13306:3306"
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?请设置 MYSQL_ROOT_PASSWORD，参见 deploy/.env.example}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-claim_db}
+    volumes:
+      - claim-db-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$$MYSQL_ROOT_PASSWORD\" --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    networks:
+      - claim-infra
+
+  redis:
+    image: redis:7.4.11-alpine
+    container_name: claim-redis
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:16379:6379"
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+    networks:
+      - claim-infra
+
+  rocketmq-init:
+    image: apache/rocketmq:5.3.0
+    container_name: claim-rocketmq-init
+    restart: "no"
+    user: "0:0"
+    entrypoint: ["sh", "-c"]
+    command: ["chown -R 3000:3000 /home/rocketmq/store /home/rocketmq/logs"]
+    volumes:
+      - rocketmq-broker-data:/home/rocketmq/store
+      - rocketmq-namesrv-data:/home/rocketmq/logs
+    networks:
+      - claim-infra
+
+  rocketmq-namesrv:
+    image: apache/rocketmq:5.3.0
+    container_name: claim-rocketmq-namesrv
+    restart: unless-stopped
+    ports:
+      - "9876:9876"
+    environment:
+      JAVA_OPT_EXT: "-server -Xms256m -Xmx256m -Xmn128m"
+    command: ["nameserver"]
+    volumes:
+      - rocketmq-namesrv-data:/home/rocketmq/logs
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9876"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 20s
+    depends_on:
+      rocketmq-init:
+        condition: service_completed_successfully
+    networks:
+      - claim-infra
+
+  rocketmq-broker:
+    image: apache/rocketmq:5.3.0
+    container_name: claim-rocketmq-broker
+    restart: unless-stopped
+    ports:
+      - "10911:10911"
+      - "10909:10909"
+    environment:
+      JAVA_OPT_EXT: "-server -Xms512m -Xmx512m -Xmn256m"
+    command:
+      - broker
+      - -n
+      - rocketmq-namesrv:9876
+      - -c
+      - /home/rocketmq/rocketmq-5.3.0/conf/broker.conf
+    volumes:
+      - rocketmq-broker-data:/home/rocketmq/store
+      - ./rocketmq/broker.conf:/home/rocketmq/rocketmq-5.3.0/conf/broker.conf:ro
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/10911"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 40s
+    depends_on:
+      rocketmq-init:
+        condition: service_completed_successfully
+      rocketmq-namesrv:
+        condition: service_healthy
+    networks:
+      - claim-infra
+
+networks:
+  claim-infra:
+    driver: bridge
+
+volumes:
+  claim-db-data:
+  redis-data:
+  rocketmq-namesrv-data:
+  rocketmq-broker-data:

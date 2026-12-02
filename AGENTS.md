@@ -33,6 +33,8 @@ Claim Integration Platform 的 Agent 入口，Java 17 工程。本文件定义�
 
 反复缺失的通用信息补进 `GLOBAL.md`；只对当前任务有效的内容留在对应需求目录。
 
+分支命名与「先拉取对应分支 → 修改 → 审核通过后合并 main」的流程约束见 `spec/shared/GLOBAL.md`「分支与合并流程」，不在本文件重复。
+
 ## 项目级 Skill
 
 仓库随附 skill，供所有 agent 使用，与用户级 skill 无关。新增或升级时同步更新本节与 Git 跟踪。

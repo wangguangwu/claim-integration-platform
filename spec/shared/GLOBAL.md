@@ -24,8 +24,24 @@ spec_id: GLOBAL
 
 ## 当前阶段边界
 
-- 已完成：项目骨架、根 Maven 工程。
-- 未引入：业务子工程、Spring Boot、Foundation 模块、Docker Compose、Vue 前端、CI/CD。
+- 已完成：项目骨架、根 Maven 工程、本地开发基础设施编排（`REQ-001`，见 `spec/01-dev-infra/`）。
+- 未引入：业务子工程、Spring Boot、Foundation 模块、Vue 前端、CI/CD。
+
+## 分支与合并流程
+
+编号前缀：需求目录命名为 `spec/NN-<小写英文短名>/`，NN 为两位数字，与 `spec_id: REQ-0NN` 的序号一致，按需求创建顺序递增；对应功能分支必须同名 `NN-<小写英文短名>`。当前已用：`01-dev-infra` ↔ `spec/01-dev-infra/` ↔ `REQ-001`。
+
+B1：每个需求的改动只能在其对应功能分支上完成。禁止在 `main` 分支上直接修改或提交需求相关文件。
+
+B2：每次调整前必须先同步该需求分支：`git fetch origin` → `git switch NN-xxx` → `git pull --ff-only`。本地已有未推送提交时改用 `git rebase origin/NN-xxx`。禁止基于过期本地分支直接修改。
+
+B3：改动在功能分支提交后推送到远端同名分支，通过 Pull Request 合并到 `main`。
+
+B4：PR 必须获得至少一名审核人批准后才可合并。未通过审核不得合并，不得用本地 fast-forward、直接 push 或强推绕过。
+
+B5：审核驳回时在该需求分支上继续修改并重新推送，原 PR 自动更新，不另建分支。
+
+边界：远端尚无对应分支时，先从 `main` 创建分支并推送，再按 B2 同步后开始修改。
 
 ## 未确定项（实现前须由人确认，不得自行补值）
 
@@ -42,6 +58,6 @@ spec_id: GLOBAL
 - 未确认规则不得自行补一个看似合理的值；先列缺失信息并暂停实现。
 - 验收标准不得使用「合理」「适当」「友好」「尽量」「完善的处理」「必要的优化」等不可判定表述。
 - 根 POM 无 `<modules>` 前不创建子工程；子工程建立时再纳入聚合。
-- 不提前引入 Spring Boot、Docker Compose、Vue 或 CI/CD。
+- 不提前引入 Spring Boot、Vue 或 CI/CD。Docker Compose 已由 `REQ-001` 引入，仅限 `deploy/` 下的本地开发编排；新增服务须先有对应需求。
 - `tasks.md` 是唯一任务清单，不在别处另建 TODO。
 - 本文件硬上限 400 行。可由工具检查的规则（格式、命名、类型、分层依赖、禁用 API、覆盖率、Git Hook）交给工具链，不写入本文件。
