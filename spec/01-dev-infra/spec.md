@@ -18,19 +18,19 @@ spec_id: REQ-001
 
 ## 业务规则
 
-R1：三个逻辑服务必须是 `claim-db`、`claim-redis`、`claim-rocketmq`；其中 RocketMQ 由 `claim-rocketmq-namesrv` 与 `claim-rocketmq-broker` 两个容器组成，对外仍视为一个中间件。
+R1：三个逻辑服务必须是 `claim-db`、`claim-redis`、`claim-rocketmq`；RocketMQ 由 `claim-rocketmq-namesrv`、`claim-rocketmq-broker` 与可选查看用的 `claim-rocketmq-dashboard` 组成，对外仍视为一个中间件。
 
 R2：镜像必须锁到具体 tag，不得使用 `latest` 或无 tag。取值见 `plan.md` 版本表。
 
 R3：所有密码/凭据只能从 `${VAR}` 环境变量注入；compose 文件不得出现明文密码字面量。缺失必填变量时 `docker compose config` 必须报错退出。
 
-R4：数据必须落在 named volume；`docker compose down`（不带 `-v`）后重新 up，数据仍然存在。
+R4：数据落在 named volume。`scripts/docker-stop.sh` 执行 `down`，只移除容器、**保留卷与数据**；清空数据是独立动作，由 `scripts/docker-clean.sh` 执行 `down -v` 删除容器与卷。两个动作不得混在同一个脚本里，避免习惯性停机导致数据丢失。
 
-R5：宿主机端口固定为：claim-db 13306、claim-redis 16379、claim-rocketmq-namesrv 9876、claim-rocketmq-broker 10911 + 10909。这些端口在验收前必须处于空闲。
+R5：宿主机端口与容器端口一致，不设偏移：claim-db 3306、claim-redis 6379、claim-rocketmq-namesrv 9876、claim-rocketmq-broker 10911 + 10909、claim-rocketmq-dashboard 8082（仅 127.0.0.1）。这些端口在验收前必须处于空闲。
 
 R6：每个服务必须有 healthcheck；`docker compose up -d` 后 120 秒内全部达到 healthy。
 
-R7：broker 必须把 `brokerIP1` 设为 `127.0.0.1`，使宿主机上的 Java 客户端从 namesrv 拿到可达的 broker 地址。
+R7：broker 必须把 `brokerIP1` 设为 `host.docker.internal`，使宿主机客户端与 compose 网络内客户端（含 dashboard）拿到同一个可达地址。不得设为 `127.0.0.1`：容器内客户端会把该地址解析为自身，连接必然失败。broker 与 dashboard 两个服务都要加 `extra_hosts: host.docker.internal:host-gateway`：broker 需要它来解析自身注册地址，dashboard 需要它来解析从 namesrv 拿到的 broker 地址（Linux 宿主机必需，Docker Desktop 默认自带解析，显式声明可去掉对平台的隐式依赖）。
 
 R8：所有容器接入同一个自定义 bridge 网络，容器间必须用**完整服务名**互访（broker 用 `claim-rocketmq-namesrv:9876` 找 namesrv），不依赖 host 网络；不得使用 `namesrv` 这类缩写在 compose 网络中查不到、会落到外部 DNS 的名称。
 
@@ -42,53 +42,62 @@ R11：RocketMQ 两个卷必须由一次性 init 容器先 `chown` 到 uid/gid 30
 
 R12：所有镜像必须与宿主机架构一致，以原生架构运行，不得依赖 QEMU 转译。开发机为 mac M1（arm64），RocketMQ 必须用带原生 arm64 的 5.3.2，并显式声明 `platform: linux/arm64`；禁止用只有 amd64 的 5.3.0。镜像版本变更时，`ROCKETMQ_HOME` 相关路径（启动 `-c` 参数、`broker.conf` 挂载点）必须同步到新版本的目录名。
 
+R13：dashboard 用 `apacherocketmq/rocketmq-dashboard:2.1.0`（arm64 原生），服务名 `claim-rocketmq-dashboard`，通过 `NAMESRV_ADDR=claim-rocketmq-namesrv:9876` 连 namesrv，依赖 namesrv healthy 后启动；不作为 broker 消息的生产/消费方，只做查看。dashboard 只监听 127.0.0.1:8082，不对外网暴露。
+
 ## 边界条件
 
 | 场景 | 期望行为 |
 | --- | --- |
 | 缺少 `.env` 或必填变量为空 | `docker compose config` 非 0 退出，并提示具体变量名 |
 | 宿主机端口被占用 | `docker compose up -d` 报端口冲突，不静默改端口 |
-| `docker compose down` 后重新 up | 卷数据保留，MySQL 中原库仍在 |
-| `docker compose down -v` | 卷被删除，数据不可恢复（属显式破坏性操作） |
+| `./scripts/docker-stop.sh`（内部 `down`） | 容器移除，卷与数据保留；再次 start 沿用原库与原密码，`.env` 的新密码不生效 |
+| `./scripts/docker-clean.sh`（内部 `down -v`） | 容器与卷一并删除，数据不可恢复；再次 start 时 MySQL 按 `.env` 当前密码重新初始化 |
+| 改了 `.env` 的 `MYSQL_ROOT_PASSWORD` 但只用 stop/start | 旧数据目录沿用旧密码，`.env` 与实际库密码不一致，健康检查转 unhealthy；改密码必须走 `docker-clean.sh` 或库内 `ALTER USER` |
 | RocketMQ broker 先于 namesrv 就绪 | broker 依赖 namesrv healthy 后才启动，不出现启动即连不上 |
-| 客户端运行在宿主机 | 从 namesrv 拿到 `127.0.0.1:10911`，经端口映射可连 |
-| 客户端运行在 compose 网络内的其他容器 | 从 namesrv 拿到 `127.0.0.1:10911`，指向该容器自身而非 broker，连不上；本期不支持此场景，应用接入时需另定 broker 地址策略 |
+| 客户端运行在宿主机 | 从 namesrv 拿到 `host.docker.internal:10911`，解析后经发布端口可连 |
+| 客户端运行在 compose 网络内的其他容器 | 同样拿到 `host.docker.internal:10911`，经网关到宿主机发布端口可连；dashboard 依赖此路径读数据 |
+| 客户端所在环境无法解析 `host.docker.internal` | broker 与 dashboard 均已声明 `extra_hosts: host.docker.internal:host-gateway`；仍不可解析（如非 Docker 环境的 CI）时改用宿主 LAN IP，属已知限制 |
 | 改服务名或卷名后重建 | compose 按服务名追踪容器，`down` 不会移除旧服务名创建的容器；残留容器占用 `container_name`，新容器起不来。须先按旧服务名 `down --remove-orphans` 或手动 `docker rm -f` 清掉旧容器，再删除旧卷后重建 |
 
 ## 本期范围
 
 做：
 
-1. `deploy/docker-compose.yml`：三个中间件（五个容器，含一次性 init）的完整编排。
+1. `deploy/docker-compose.yml`：三个中间件（五个常驻容器 + 一次性 init）的完整编排。
 2. `deploy/.env.example`：必填变量模板与注释。
 3. `deploy/rocketmq/broker.conf`：broker 的 `brokerIP1` 等最小配置。
-4. 对应的 spec / plan / tasks 文档。
+4. `claim-rocketmq-dashboard`：RocketMQ 查看页面。
+5. `scripts/docker-start.sh`、`scripts/docker-stop.sh`、`scripts/docker-clean.sh`：Docker 启动、停机（保数据）、清库（删卷）脚本。
+6. `deploy/README.md`：各组件连接手册（地址、凭据、客户端配置、排错）。
+7. 删除项目级 `skills/` 及 `AGENTS.md` 对应章节。
+8. 对应的 spec / plan / tasks 文档。
 
 不做：
 
 1. 业务库表与 schema 迁移脚本（归属：后续数据库需求）。
-2. RocketMQ 控制台 dashboard（`apacherocketmq/rocketmq-dashboard` 镜像虽已缓存，本期不引入）。
-3. 生产环境参数（密码强度、TLS、鉴权、资源限制、多副本）。
-4. 应用服务接入 compose（五个业务服务尚未建工程）。
-5. 集群化（MySQL 主从、Redis 哨兵/集群、RocketMQ 多 master）。
+2. 生产环境参数（密码强度、TLS、鉴权、资源限制、多副本）。
+3. 应用服务接入 compose（五个业务服务尚未建工程）。
+4. 集群化（MySQL 主从、Redis 哨兵/集群、RocketMQ 多 master）。
 
 ## 验收标准
 
-TC-001-01：`docker compose -f deploy/docker-compose.yml config` 在提供 `.env` 后退出码为 0，输出含 `claim-db`、`claim-redis`、`claim-rocketmq-init`、`claim-rocketmq-namesrv`、`claim-rocketmq-broker` 五个服务（init 为一次性容器）。
+TC-001-01：`docker compose -f deploy/docker-compose.yml config` 在提供 `.env` 后退出码为 0，输出含 `claim-db`、`claim-redis`、`claim-rocketmq-init`、`claim-rocketmq-namesrv`、`claim-rocketmq-broker`、`claim-rocketmq-dashboard` 六个服务（init 为一次性容器；dashboard 由 TASK-001-08 引入）。
 
 TC-001-02：删除/清空 `.env` 中必填变量后 `docker compose config` 退出码非 0，且错误输出包含缺失变量名。
 
-TC-001-03：`docker compose up -d` 后 120 秒内 `docker compose ps` 显示四个常驻服务状态均为 `healthy`，`claim-rocketmq-init` 状态为 `Exited (0)`。
+TC-001-03：`docker compose up -d` 后 120 秒内 `docker compose ps` 显示五个常驻服务状态均为 `healthy`（含 dashboard），`claim-rocketmq-init` 状态为 `Exited (0)`。dashboard 未引入前为四个常驻，由 TASK-001-08 补齐。
 
-TC-001-04：宿主机执行 `mysql -h127.0.0.1 -P13306 -uroot -p<env密码> -e 'SHOW DATABASES;'` 可列出 `claim_db`。
+TC-001-04：宿主机执行 `mysql -h127.0.0.1 -P3306 -uroot -p<env密码> -e 'SHOW DATABASES;'` 可列出 `claim_db`。
 
-TC-001-05：`redis-cli -h 127.0.0.1 -p 16379 PING` 返回 `PONG`。
+TC-001-05：`redis-cli -h 127.0.0.1 -p 6379 PING` 返回 `PONG`。
 
 TC-001-06：namesrv 9876 与 broker 10911 端口在宿主机可连通（TCP 建连成功）。
 
-TC-001-07：broker 容器内生效配置中 `brokerIP1 = 127.0.0.1`，且 broker 已向 namesrv 注册（namesrv 日志或 broker 启动日志可见注册成功）。
+TC-001-07：broker 容器内生效配置中 `brokerIP1 = host.docker.internal`，且 broker 已向 namesrv 注册（namesrv 日志或 broker 启动日志可见 `boot success` 与注册成功）。
 
-TC-001-08：`docker compose down` 后重新 `up -d`，TC-001-04 中的库仍存在；`docker volume ls` 显示 compose 定义的卷名。
+TC-001-16：从 `claim-rocketmq-namesrv` 容器执行 `mqadmin clusterList` 能看到 `broker-a` 且状态 `ACTIVATED=true`，无 `RemotingConnectException`；宿主机从 `host.docker.internal:10911` 建立 TCP 连接成功。
+
+TC-001-08：执行 `./scripts/docker-clean.sh` 后 `docker volume ls` 中不存在 `claim-infra_*` 卷；再次 `start` 后 MySQL 初始化为空库，用 `.env` 当前密码可连，用清理前密码连接返回 `Access denied`。
 
 TC-001-09：`git check-ignore deploy/.env` 命中，且仓库中无明文密码字面量（`grep` 检查 compose 与 conf 文件）。
 
@@ -96,7 +105,16 @@ TC-001-10：`docker compose -f deploy/docker-compose.yml config --services` 输�
 
 TC-001-11：`docker compose config` 解析后 RocketMQ 三服务的 `platform` 均为 `linux/arm64`，镜像为 `apache/rocketmq:5.3.2`；对每个容器执行 `docker image inspect {{.Image}} --format '{{.Architecture}}'` 返回 `arm64`，容器内 `uname -m` 返回 `aarch64`。注意 `docker inspect {{.Platform}}` 只返回 OS（`linux`），不返回架构，不能用于此判定。MySQL、Redis 同为 arm64 原生镜像。
 
+TC-001-12：`skills/` 目录不存在；`AGENTS.md` 中无指向 skill 目录或 skill 名称的引用；`git status` 中无残留 skill 文件。
+
+TC-001-13：从仓库根目录执行 `./scripts/docker-start.sh`，`docker compose ps` 显示五个常驻服务达到 `healthy`（含 dashboard），`claim-rocketmq-init` 为 `Exited (0)`。dashboard 未引入前为四个常驻。
+
+TC-001-14：从仓库根目录执行 `./scripts/docker-stop.sh`，五个常驻容器被移除，`docker compose ps` 无运行中的服务，`claim-infra_*` 四个卷仍存在。dashboard 未引入前为四个常驻。
+
+TC-001-15：`docker compose config --services` 含 `claim-rocketmq-dashboard`；该服务在 namesrv healthy 后启动并达到 healthy；`curl -s -u rocketmq:1234567 http://127.0.0.1:8082/cluster/list.query` 返回 `brokerActive":"true"`，`brokerAddrs` 为 `host.docker.internal:10911`；dashboard 日志无 `RemotingConnectException`。
+
+TC-001-18：`docker-stop.sh` 后紧接 `docker-start.sh`，MySQL 仍用原密码可连、`claim_db` 中原有表与数据仍在（卷保留生效）；命令 `docker volume ls` 中 `claim-infra_claim-db-data` 在 stop 前后均存在。
+
 ## 待确认
 
 1. 生产/测试环境是否复用同一套 compose，还是另起 profile —— 不阻塞本期，本期只交付本地开发编排。
-2. 是否需要 RocketMQ dashboard —— 已列入「不做」，如后续需要另开需求。

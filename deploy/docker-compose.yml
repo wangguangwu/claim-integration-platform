@@ -6,7 +6,7 @@ services:
     container_name: claim-db
     restart: unless-stopped
     ports:
-      - "13306:3306"
+      - "3306:3306"
     environment:
       MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?请设置 MYSQL_ROOT_PASSWORD，参见 deploy/.env.example}
       MYSQL_DATABASE: ${MYSQL_DATABASE:-claim_db}
@@ -26,7 +26,7 @@ services:
     container_name: claim-redis
     restart: unless-stopped
     ports:
-      - "127.0.0.1:16379:6379"
+      - "127.0.0.1:6379:6379"
     command: ["redis-server", "--appendonly", "yes"]
     volumes:
       - claim-redis-data:/data
@@ -82,6 +82,8 @@ services:
     platform: linux/arm64
     container_name: claim-rocketmq-broker
     restart: unless-stopped
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     ports:
       - "10911:10911"
       - "10909:10909"
@@ -105,6 +107,30 @@ services:
     depends_on:
       claim-rocketmq-init:
         condition: service_completed_successfully
+      claim-rocketmq-namesrv:
+        condition: service_healthy
+    networks:
+      - claim-infra
+
+  claim-rocketmq-dashboard:
+    image: apacherocketmq/rocketmq-dashboard:2.1.0
+    platform: linux/arm64
+    container_name: claim-rocketmq-dashboard
+    restart: unless-stopped
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "127.0.0.1:8082:8082"
+    environment:
+      NAMESRV_ADDR: claim-rocketmq-namesrv:9876
+      JAVA_OPTS: "-Xms256m -Xmx256m"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:8082/"]
+      interval: 10s
+      timeout: 5s
+      retries: 18
+      start_period: 60s
+    depends_on:
       claim-rocketmq-namesrv:
         condition: service_healthy
     networks:

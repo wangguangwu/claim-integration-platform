@@ -10,7 +10,7 @@ Claim Integration Platform 的 Agent 入口，Java 17 工程。本文件定义�
 | `gateway/` | 统一接入网关 |
 | `foundation/` | 公共基础组件 |
 | `frontend/claim-console/` | 运营管理前端 |
-| `deploy/` | 部署及环境配置 |
+| `deploy/` | 部署及环境配置；本地组件连接方式见 `deploy/README.md` |
 | `docs/` | 项目文档，含 Spec Coding 实践指南 |
 | `pom.xml` | 根 Maven 工程，packaging `pom` |
 | `spec/` | Spec Coding 文档 |
@@ -18,7 +18,6 @@ Claim Integration Platform 的 Agent 入口，Java 17 工程。本文件定义�
 | `spec/shared/golden/` | 参考实现 |
 | `spec/adr/` | 架构决策记录 |
 | `spec/<需求目录>/` | 一个目录 = 一个需求，含 `spec.md` / `plan.md` / `tasks.md` |
-| `skills/` | 项目级 skills，见「项目级 Skill」节 |
 
 ## 上下文加载顺序
 
@@ -34,24 +33,6 @@ Claim Integration Platform 的 Agent 入口，Java 17 工程。本文件定义�
 反复缺失的通用信息补进 `GLOBAL.md`；只对当前任务有效的内容留在对应需求目录。
 
 分支命名与「先拉取对应分支 → 修改 → 审核通过后合并 main」的流程约束见 `spec/shared/GLOBAL.md`「分支与合并流程」，不在本文件重复。
-
-## 项目级 Skill
-
-仓库随附 skill，供所有 agent 使用，与用户级 skill 无关。新增或升级时同步更新本节与 Git 跟踪。
-
-| Skill | 路径 | 版本 | 触发场景 |
-| --- | --- | --- | --- |
-| `dev-god` | `skills/@ake/dev-god/` | 1.2.4 | 跨模块改动、疑难根因排查、重构、构建或运行验证 |
-| `dev-expert` | `skills/@indiv-ebandao/dev-expert/` | 2.2.6 | 全栈工程任务、Spec 驱动、代码审查/测试、工程纪律门禁 |
-| `humanizer` | `skills/@clawhub_biostartechnology/humanizer/` | 1.0.0 | 去除文本 AI 写作痕迹，润色为自然表达（非编程类） |
-
-**互斥规则**：`dev-god` 与 `dev-expert` 都是完整的执行框架，不同时加载。默认用 `dev-god`；用户显式 `@dev-expert` 或任务需要 dev-expert 的工程纪律门禁（根因调试闭环、威胁建模、渐进式发布）时改用 dev-expert。纯概念咨询、单文件小改动、仅文档变更不加载任一编程 skill。`humanizer` 是文本润色 skill，与两者不冲突，按需独立使用。
-
-**版本说明**：humanizer 的 SkillHub 包版本为 1.0.0（见 `_meta.json` 与锁文件），其 `SKILL.md` 内 `version: 2.1.1` 是作者自标的内部编号，以包版本为准。
-
-**与 Spec Coding 的配合**：先按 `AGENTS.md` 分档并产出 spec/plan/tasks，再加载选中的 skill 执行 Implement。skill 负责实现与验证，所有改动仍受 `tasks.md` 允许范围约束；其内部工作流见各自的 `SKILL.md`，本文件不复述。skill 完成后回到 Verify 阶段，由非实现方逐条检查验收用例。
-
-**安装方式**：`skillhub install <slug> --namespace <namespace> --dir skills`。现存 `skills/.skills_store_lock.json` 记录安装来源与路径，移动目录后需同步其中 `installDir`。
 
 ## 分档
 
