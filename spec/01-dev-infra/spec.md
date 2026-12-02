@@ -1,13 +1,13 @@
 # 本地开发基础设施编排（Docker Compose）
 
 spec_id: REQ-001
-状态：draft
+状态：accepted
 优先级：基础设施前置项
 对应分支：01-dev-infra
 
 ## 目标
 
-用一份 `docker-compose.yml` 提供本地开发所需的三个中间件：claim-db（MySQL）、redis、rocketmq。一次 `docker compose up -d` 起齐全套，开发者不各自拼装镜像与参数。
+用一份 `docker-compose.yml` 提供本地开发所需的三个中间件：claim-db（MySQL）、claim-redis、claim-rocketmq。一次 `docker compose up -d` 起齐全套，开发者不各自拼装镜像与参数。
 
 ## 背景与约束
 
@@ -18,7 +18,7 @@ spec_id: REQ-001
 
 ## 业务规则
 
-R1：三个逻辑服务必须是 `claim-db`、`redis`、`rocketmq`；其中 RocketMQ 由 `rocketmq-namesrv` 与 `rocketmq-broker` 两个容器组成，对外仍视为一个中间件。
+R1：三个逻辑服务必须是 `claim-db`、`claim-redis`、`claim-rocketmq`；其中 RocketMQ 由 `claim-rocketmq-namesrv` 与 `claim-rocketmq-broker` 两个容器组成，对外仍视为一个中间件。
 
 R2：镜像必须锁到具体 tag，不得使用 `latest` 或无 tag。取值见 `plan.md` 版本表。
 
@@ -26,17 +26,21 @@ R3：所有密码/凭据只能从 `${VAR}` 环境变量注入；compose 文件�
 
 R4：数据必须落在 named volume；`docker compose down`（不带 `-v`）后重新 up，数据仍然存在。
 
-R5：宿主机端口固定为：claim-db 13306、redis 16379、namesrv 9876、broker 10911 + 10909。这些端口在验收前必须处于空闲。
+R5：宿主机端口固定为：claim-db 13306、claim-redis 16379、claim-rocketmq-namesrv 9876、claim-rocketmq-broker 10911 + 10909。这些端口在验收前必须处于空闲。
 
 R6：每个服务必须有 healthcheck；`docker compose up -d` 后 120 秒内全部达到 healthy。
 
 R7：broker 必须把 `brokerIP1` 设为 `127.0.0.1`，使宿主机上的 Java 客户端从 namesrv 拿到可达的 broker 地址。
 
-R8：所有容器接入同一个自定义 bridge 网络，容器间必须用**完整服务名**互访（broker 用 `rocketmq-namesrv:9876` 找 namesrv），不依赖 host 网络；不得使用 `namesrv` 这类缩写在 compose 网络中查不到、会落到外部 DNS 的名称。
+R8：所有容器接入同一个自定义 bridge 网络，容器间必须用**完整服务名**互访（broker 用 `claim-rocketmq-namesrv:9876` 找 namesrv），不依赖 host 网络；不得使用 `namesrv` 这类缩写在 compose 网络中查不到、会落到外部 DNS 的名称。
 
 R9：restart 策略统一为 `unless-stopped`。
 
-R10：RocketMQ 两个卷必须由一次性 init 容器先 `chown` 到 uid/gid 3000，namesrv 与 broker 均在 init 成功退出后才启动。不得改用 `user: root` 运行 RocketMQ 服务规避权限问题。
+R10：compose 项目名、网络名、服务名、容器名、卷名一律以 `claim-` 开头，与 `claim-integration-platform` 归属对齐。服务名与 `container_name` 同名；卷采用 `claim-<服务标识>-data` 形式。据此，服务名同时是容器间 DNS 名，改名必须同步 broker 参数与 `broker.conf`，卷名变更等于换卷。
+
+R11：RocketMQ 两个卷必须由一次性 init 容器先 `chown` 到 uid/gid 3000，namesrv 与 broker 均在 init 成功退出后才启动。不得改用 `user: root` 运行 RocketMQ 服务规避权限问题。
+
+R12：所有镜像必须与宿主机架构一致，以原生架构运行，不得依赖 QEMU 转译。开发机为 mac M1（arm64），RocketMQ 必须用带原生 arm64 的 5.3.2，并显式声明 `platform: linux/arm64`；禁止用只有 amd64 的 5.3.0。镜像版本变更时，`ROCKETMQ_HOME` 相关路径（启动 `-c` 参数、`broker.conf` 挂载点）必须同步到新版本的目录名。
 
 ## 边界条件
 
@@ -49,12 +53,13 @@ R10：RocketMQ 两个卷必须由一次性 init 容器先 `chown` 到 uid/gid 30
 | RocketMQ broker 先于 namesrv 就绪 | broker 依赖 namesrv healthy 后才启动，不出现启动即连不上 |
 | 客户端运行在宿主机 | 从 namesrv 拿到 `127.0.0.1:10911`，经端口映射可连 |
 | 客户端运行在 compose 网络内的其他容器 | 从 namesrv 拿到 `127.0.0.1:10911`，指向该容器自身而非 broker，连不上；本期不支持此场景，应用接入时需另定 broker 地址策略 |
+| 改服务名或卷名后重建 | compose 按服务名追踪容器，`down` 不会移除旧服务名创建的容器；残留容器占用 `container_name`，新容器起不来。须先按旧服务名 `down --remove-orphans` 或手动 `docker rm -f` 清掉旧容器，再删除旧卷后重建 |
 
 ## 本期范围
 
 做：
 
-1. `deploy/docker-compose.yml`：三个服务的完整编排。
+1. `deploy/docker-compose.yml`：三个中间件（五个容器，含一次性 init）的完整编排。
 2. `deploy/.env.example`：必填变量模板与注释。
 3. `deploy/rocketmq/broker.conf`：broker 的 `brokerIP1` 等最小配置。
 4. 对应的 spec / plan / tasks 文档。
@@ -69,11 +74,11 @@ R10：RocketMQ 两个卷必须由一次性 init 容器先 `chown` 到 uid/gid 30
 
 ## 验收标准
 
-TC-001-01：`docker compose -f deploy/docker-compose.yml config` 在提供 `.env` 后退出码为 0，输出含 `claim-db`、`redis`、`rocketmq-init`、`rocketmq-namesrv`、`rocketmq-broker` 五个服务（init 为一次性容器）。
+TC-001-01：`docker compose -f deploy/docker-compose.yml config` 在提供 `.env` 后退出码为 0，输出含 `claim-db`、`claim-redis`、`claim-rocketmq-init`、`claim-rocketmq-namesrv`、`claim-rocketmq-broker` 五个服务（init 为一次性容器）。
 
 TC-001-02：删除/清空 `.env` 中必填变量后 `docker compose config` 退出码非 0，且错误输出包含缺失变量名。
 
-TC-001-03：`docker compose up -d` 后 120 秒内 `docker compose ps` 显示四个常驻服务状态均为 `healthy`，`rocketmq-init` 状态为 `Exited (0)`。
+TC-001-03：`docker compose up -d` 后 120 秒内 `docker compose ps` 显示四个常驻服务状态均为 `healthy`，`claim-rocketmq-init` 状态为 `Exited (0)`。
 
 TC-001-04：宿主机执行 `mysql -h127.0.0.1 -P13306 -uroot -p<env密码> -e 'SHOW DATABASES;'` 可列出 `claim_db`。
 
@@ -86,6 +91,10 @@ TC-001-07：broker 容器内生效配置中 `brokerIP1 = 127.0.0.1`，且 broker
 TC-001-08：`docker compose down` 后重新 `up -d`，TC-001-04 中的库仍存在；`docker volume ls` 显示 compose 定义的卷名。
 
 TC-001-09：`git check-ignore deploy/.env` 命中，且仓库中无明文密码字面量（`grep` 检查 compose 与 conf 文件）。
+
+TC-001-10：`docker compose -f deploy/docker-compose.yml config --services` 输出的每一个服务名均以 `claim-` 开头；`docker volume ls --format '{{.Name}}' | grep claim-infra` 的每一个卷名均含 `claim-` 前缀（`claim-infra_claim-*-data`）；`docker compose ps` 的每一个容器名均以 `claim-` 开头。不存在无前缀的 `redis` / `rocketmq-*` 命名。
+
+TC-001-11：`docker compose config` 解析后 RocketMQ 三服务的 `platform` 均为 `linux/arm64`，镜像为 `apache/rocketmq:5.3.2`；对每个容器执行 `docker image inspect {{.Image}} --format '{{.Architecture}}'` 返回 `arm64`，容器内 `uname -m` 返回 `aarch64`。注意 `docker inspect {{.Platform}}` 只返回 OS（`linux`），不返回架构，不能用于此判定。MySQL、Redis 同为 arm64 原生镜像。
 
 ## 待确认
 

@@ -21,7 +21,7 @@ services:
     networks:
       - claim-infra
 
-  redis:
+  claim-redis:
     image: redis:7.4.11-alpine
     container_name: claim-redis
     restart: unless-stopped
@@ -29,7 +29,7 @@ services:
       - "127.0.0.1:16379:6379"
     command: ["redis-server", "--appendonly", "yes"]
     volumes:
-      - redis-data:/data
+      - claim-redis-data:/data
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 10s
@@ -39,21 +39,23 @@ services:
     networks:
       - claim-infra
 
-  rocketmq-init:
-    image: apache/rocketmq:5.3.0
+  claim-rocketmq-init:
+    image: apache/rocketmq:5.3.2
+    platform: linux/arm64
     container_name: claim-rocketmq-init
     restart: "no"
     user: "0:0"
     entrypoint: ["sh", "-c"]
     command: ["chown -R 3000:3000 /home/rocketmq/store /home/rocketmq/logs"]
     volumes:
-      - rocketmq-broker-data:/home/rocketmq/store
-      - rocketmq-namesrv-data:/home/rocketmq/logs
+      - claim-rocketmq-broker-data:/home/rocketmq/store
+      - claim-rocketmq-namesrv-data:/home/rocketmq/logs
     networks:
       - claim-infra
 
-  rocketmq-namesrv:
-    image: apache/rocketmq:5.3.0
+  claim-rocketmq-namesrv:
+    image: apache/rocketmq:5.3.2
+    platform: linux/arm64
     container_name: claim-rocketmq-namesrv
     restart: unless-stopped
     ports:
@@ -62,7 +64,7 @@ services:
       JAVA_OPT_EXT: "-server -Xms256m -Xmx256m -Xmn128m"
     command: ["nameserver"]
     volumes:
-      - rocketmq-namesrv-data:/home/rocketmq/logs
+      - claim-rocketmq-namesrv-data:/home/rocketmq/logs
     healthcheck:
       test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/9876"]
       interval: 10s
@@ -70,13 +72,14 @@ services:
       retries: 12
       start_period: 20s
     depends_on:
-      rocketmq-init:
+      claim-rocketmq-init:
         condition: service_completed_successfully
     networks:
       - claim-infra
 
-  rocketmq-broker:
-    image: apache/rocketmq:5.3.0
+  claim-rocketmq-broker:
+    image: apache/rocketmq:5.3.2
+    platform: linux/arm64
     container_name: claim-rocketmq-broker
     restart: unless-stopped
     ports:
@@ -87,12 +90,12 @@ services:
     command:
       - broker
       - -n
-      - rocketmq-namesrv:9876
+      - claim-rocketmq-namesrv:9876
       - -c
-      - /home/rocketmq/rocketmq-5.3.0/conf/broker.conf
+      - /home/rocketmq/rocketmq-5.3.2/conf/broker.conf
     volumes:
-      - rocketmq-broker-data:/home/rocketmq/store
-      - ./rocketmq/broker.conf:/home/rocketmq/rocketmq-5.3.0/conf/broker.conf:ro
+      - claim-rocketmq-broker-data:/home/rocketmq/store
+      - ./rocketmq/broker.conf:/home/rocketmq/rocketmq-5.3.2/conf/broker.conf:ro
     healthcheck:
       test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/10911"]
       interval: 10s
@@ -100,9 +103,9 @@ services:
       retries: 12
       start_period: 40s
     depends_on:
-      rocketmq-init:
+      claim-rocketmq-init:
         condition: service_completed_successfully
-      rocketmq-namesrv:
+      claim-rocketmq-namesrv:
         condition: service_healthy
     networks:
       - claim-infra
@@ -113,6 +116,6 @@ networks:
 
 volumes:
   claim-db-data:
-  redis-data:
-  rocketmq-namesrv-data:
-  rocketmq-broker-data:
+  claim-redis-data:
+  claim-rocketmq-namesrv-data:
+  claim-rocketmq-broker-data:
