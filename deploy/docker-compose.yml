@@ -7,11 +7,12 @@ services:
     restart: unless-stopped
     ports:
       - "3306:3306"
-    environment:
-      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?请设置 MYSQL_ROOT_PASSWORD，参见 deploy/.env.example}
-      MYSQL_DATABASE: ${MYSQL_DATABASE:-claim_db}
+    env_file:
+      - ./properties/mysql.properties
     volumes:
       - claim-db-data:/var/lib/mysql
+      # 数据目录为空时按文件名顺序执行；已有数据不会再跑，改脚本需先 docker-clean
+      - ./mysql/init:/docker-entrypoint-initdb.d:ro
     healthcheck:
       test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$$MYSQL_ROOT_PASSWORD\" --silent"]
       interval: 10s
@@ -27,11 +28,13 @@ services:
     restart: unless-stopped
     ports:
       - "127.0.0.1:6379:6379"
-    command: ["redis-server", "--appendonly", "yes"]
+    env_file:
+      - ./properties/redis.properties
+    command: ["sh", "-c", "exec redis-server --appendonly yes --requirepass \"$$REDIS_PASSWORD\""]
     volumes:
       - claim-redis-data:/data
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", "redis-cli --no-auth-warning -a \"$$REDIS_PASSWORD\" ping | grep -q PONG"]
       interval: 10s
       timeout: 3s
       retries: 12
@@ -124,6 +127,13 @@ services:
     environment:
       NAMESRV_ADDR: claim-rocketmq-namesrv:9876
       JAVA_OPTS: "-Xms256m -Xmx256m"
+      # 2.1.0 只在 loginRequired=true 时初始化账号存储，false 时登录接口抛 NullPointerException
+      ROCKETMQ_CONFIG_LOGINREQUIRED: "true"
+    env_file:
+      - ./properties/rocketmq.properties
+    entrypoint: ["sh", "/dashboard-entrypoint.sh"]
+    volumes:
+      - ./rocketmq/dashboard-entrypoint.sh:/dashboard-entrypoint.sh:ro
     healthcheck:
       test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:8082/"]
       interval: 10s

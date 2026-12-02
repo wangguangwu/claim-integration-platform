@@ -1,0 +1,36 @@
+server:
+  port: ${SERVER_PORT:8083}
+
+spring:
+  application:
+    name: claim-application-service
+  datasource:
+    url: ${CLAIM_DB_URL:jdbc:mysql://127.0.0.1:3306/claim_db?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true&rewriteBatchedStatements=true}
+    username: ${CLAIM_DB_USERNAME:root}
+    password: ${CLAIM_DB_PASSWORD:123456}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+  data:
+    redis:
+      host: ${CLAIM_REDIS_HOST:127.0.0.1}
+      port: ${CLAIM_REDIS_PORT:6379}
+      password: ${CLAIM_REDIS_PASSWORD:123456}
+      timeout: 2s
+      connect-timeout: 2s
+
+mybatis-plus:
+  configuration:
+    map-underscore-to-camel-case: true
+  global-config:
+    banner: false
+    db-config:
+      id-type: auto
+
+rocketmq:
+  name-server: ${CLAIM_ROCKETMQ_NAMESRV:127.0.0.1:9876}
+  producer:
+    group: claim-application-service-producer
+    send-message-timeout: 3000
+
+logging:
+  level:
+    com.wangguangwu.claim.application: INFO

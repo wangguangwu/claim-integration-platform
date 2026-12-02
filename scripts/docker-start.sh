@@ -5,13 +5,12 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 COMPOSE_FILE="${REPO_ROOT}/deploy/docker-compose.yml"
-ENV_FILE="${REPO_ROOT}/deploy/.env"
+PROP_DIR="${REPO_ROOT}/deploy/properties"
 
 command -v docker >/dev/null 2>&1 || { echo "未找到 docker 命令" >&2; exit 1; }
 [ -f "${COMPOSE_FILE}" ] || { echo "缺少 ${COMPOSE_FILE}" >&2; exit 1; }
-if [ ! -f "${ENV_FILE}" ]; then
-  echo "缺少 ${ENV_FILE}，请先复制 deploy/.env.example 并填入密码" >&2
-  exit 1
-fi
+for name in mysql redis rocketmq; do
+  [ -f "${PROP_DIR}/${name}.properties" ] || { echo "缺少 ${PROP_DIR}/${name}.properties" >&2; exit 1; }
+done
 
 exec docker compose -f "${COMPOSE_FILE}" up -d "$@"

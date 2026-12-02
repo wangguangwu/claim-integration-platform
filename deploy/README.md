@@ -10,26 +10,33 @@
 ./scripts/docker-clean.sh   # 停止并删除容器与 named volume，数据不可恢复
 ```
 
-**停机不丢数据**：`docker-stop.sh` 内部是 `down`，卷保留，下次 `start` 沿用原库与原密码。要回到干净环境用 `docker-clean.sh`（内部 `down -v`），MySQL 按当前 `.env` 的密码重新初始化。两个脚本分开，是为了避免例行停机顺带清库。
+**停机不丢数据**：`docker-stop.sh` 内部是 `down`，卷保留，下次 `start` 沿用原库与原密码。要回到干净环境用 `docker-clean.sh`（内部 `down -v`），MySQL 按 `deploy/properties/mysql.properties` 的密码重新初始化。两个脚本分开，是为了避免例行停机顺带清库。
 
-首次使用前先创建环境变量文件（已被 `.gitignore` 排除）：
-
-```bash
-cp deploy/.env.example deploy/.env
-# 修改 MYSQL_ROOT_PASSWORD
-```
+凭据文件在 `deploy/properties/` 下，按组件拆分（`mysql.properties` / `redis.properties` / `rocketmq.properties`），随仓库提供，直接改值即可，不需要额外创建环境变量文件。
 
 ## 连接总览
 
 | 组件 | 宿主机地址 | 容器内地址 | 凭据 |
 | --- | --- | --- | --- |
-| MySQL | `127.0.0.1:3306` | `claim-db:3306` | 用户 `root`，密码见 `deploy/.env` 的 `MYSQL_ROOT_PASSWORD` |
-| Redis | `127.0.0.1:6379` | `claim-redis:6379` | 无密码 |
+| MySQL | `127.0.0.1:3306` | `claim-db:3306` | 用户 `root`，密码见 `deploy/properties/mysql.properties` 的 `MYSQL_ROOT_PASSWORD` |
+| Redis | `127.0.0.1:6379` | `claim-redis:6379` | 密码见 `deploy/properties/redis.properties` 的 `REDIS_PASSWORD` |
 | RocketMQ nameserver | `127.0.0.1:9876` | `claim-rocketmq-namesrv:9876` | 无鉴权 |
 | RocketMQ broker | 由 namesrv 下发 `host.docker.internal:10911` | 同左 | 无鉴权 |
-| RocketMQ Dashboard | `http://127.0.0.1:8082` | `claim-rocketmq-dashboard:8082` | `rocketmq` / `1234567`（镜像内置） |
+| RocketMQ Dashboard | `http://127.0.0.1:8082` | `claim-rocketmq-dashboard:8082` | 账号密码见 `deploy/properties/rocketmq.properties` |
 
 数据库名默认 `claim_db`（由 `MYSQL_DATABASE` 控制）。
+
+## 凭据配置
+
+账号密码按组件拆在 `deploy/properties/`，随仓库提供给本地开发使用，不要用于共享环境：
+
+| 文件 | 变量 | 说明 |
+| --- | --- | --- |
+| `mysql.properties` | `MYSQL_ROOT_PASSWORD` / `MYSQL_DATABASE` | root 密码与初始化库名；密码只在数据目录为空时生效 |
+| `redis.properties` | `REDIS_PASSWORD` | 启动参数 `--requirepass`；客户端连接需带密码 |
+| `rocketmq.properties` | `ROCKETMQ_DASHBOARD_USER` / `ROCKETMQ_DASHBOARD_PASSWORD` | Dashboard 登录账号，容器启动时生成 `users.properties` |
+
+compose 通过 `env_file` 直接读取这些文件，不依赖 `.env`。改完用 `./scripts/docker-start.sh` 重建对应容器；MySQL 密码的特殊性见下文。
 
 ## MySQL
 
@@ -45,36 +52,48 @@ jdbc:mysql://127.0.0.1:3306/claim_db?useUnicode=true&characterEncoding=utf8&serv
 
 - 版本 8.4.13，服务端字符集 `utf8mb4`，排序规则 `utf8mb4_0900_ai_ci`。
 - 宿主机端口与容器一致，均为 `3306`，客户端用默认端口即可，不需要改端口。
-- 密码取 `deploy/.env` 中 `MYSQL_ROOT_PASSWORD` 的当前值。`MYSQL_ROOT_PASSWORD` 只在数据目录为空时生效：改完 `.env` 后必须 `./scripts/docker-clean.sh`（删卷）再 `./scripts/docker-start.sh`，新密码才生效。仅 stop/start 不会改库里的密码。
+- 密码取 `deploy/properties/mysql.properties` 的 `MYSQL_ROOT_PASSWORD`。该密码只在数据目录为空时生效：改完文件后必须 `./scripts/docker-clean.sh`（删卷）再 `./scripts/docker-start.sh`，新密码才生效。仅 stop/start 不会改库里的密码。
 - 8.4 默认 `caching_sha2_password`，非 SSL 连接必须带 `allowPublicKeyRetrieval=true`，否则首次认证报 `Public Key Retrieval is not allowed`。
-- `root` 只用于本地开发。应用应单独建库用户，不要复用 root。
+- `root` 只用于本地开发；服务默认配置复用该账号（对应 `application.yml` 的默认值）。共享环境必须改用独立库用户。
 - 数据在 named volume `claim-infra_claim-db-data`，`docker-stop.sh` 保留，`docker-clean.sh` 删除。
+
+### 初始化脚本
+
+`deploy/mysql/init/` 只读挂载到容器 `/docker-entrypoint-initdb.d`，MySQL 仅在数据目录为空时按文件名顺序执行：
+
+| 文件 | 内容 |
+| --- | --- |
+| `01-claim-application-schema.sql` | 理赔申请五张业务表 |
+
+- 库由 `MYSQL_DATABASE` 创建，脚本只建表。
+- 数据目录已有数据时脚本不执行；改了 DDL 必须 `./scripts/docker-clean.sh` 删卷重建，否则改动不生效。
+- 服务启动不建库建表，表缺失时直接报 SQL 错误，不会静默补建。
 
 改密码（标准路径，会清空数据）：
 
 ```bash
-# 修改 deploy/.env 的 MYSQL_ROOT_PASSWORD
+# 修改 deploy/properties/mysql.properties 的 MYSQL_ROOT_PASSWORD
 ./scripts/docker-clean.sh && ./scripts/docker-start.sh
 ```
 
-只想改密码又保留库里数据时，不进停止流程，直接改库并同步 `.env`：
+只想改密码又保留库里数据时，不进停止流程，直接改库并同步 `mysql.properties`：
 
 ```bash
 docker compose -f deploy/docker-compose.yml exec -T claim-db \
   mysql -uroot -p"<旧密码>" -e "ALTER USER 'root'@'%' IDENTIFIED BY '<新密码>';"
 ```
 
-两种方式都必须让 `.env` 与库内密码一致，否则健康检查会失败、容器变 unhealthy。
+两种方式都必须让 `mysql.properties` 与库内密码一致，否则健康检查会失败、容器变 unhealthy。
 
 ## Redis
 
 ```bash
-redis-cli -h 127.0.0.1 -p 6379 ping          # PONG
-redis-cli -h 127.0.0.1 -p 6379 -n 0 keys '*'
+redis-cli -h 127.0.0.1 -p 6379 -a '<REDIS_PASSWORD>' --no-auth-warning ping          # PONG
+redis-cli -h 127.0.0.1 -p 6379 -a '<REDIS_PASSWORD>' --no-auth-warning -n 0 keys '*'
 ```
 
 - 版本 7.4.11，AOF 开启（`appendonly yes`），共 16 个库。
-- 无密码，且只绑定回环地址 `127.0.0.1`，局域网其他机器连不上。不要把它当成可共享的缓存服务。
+- 密码取 `deploy/properties/redis.properties` 的 `REDIS_PASSWORD`，启动参数 `--requirepass` 生效。只绑定回环地址 `127.0.0.1`，局域网其他机器连不上，不要把它当成可共享的缓存服务。
 - 数据在 `claim-infra_claim-redis-data`，`docker-stop.sh` 保留，`docker-clean.sh` 删除。
 
 Spring Boot 3.x：
@@ -85,6 +104,7 @@ spring:
     redis:
       host: 127.0.0.1
       port: 6379
+      password: <REDIS_PASSWORD>
       database: 0
 ```
 
@@ -147,12 +167,23 @@ docker exec claim-rocketmq-broker bash -c \
 
 ## RocketMQ Dashboard
 
-`http://127.0.0.1:8082`，登录 `rocketmq` / `1234567`（镜像内置，仅本地开发）。页面可看集群、broker、topic、消费者组与消息查询。
+`http://127.0.0.1:8082`，登录账号取 `deploy/properties/rocketmq.properties` 的 `ROCKETMQ_DASHBOARD_USER` / `ROCKETMQ_DASHBOARD_PASSWORD`（仅本地开发）。页面可看集群、broker、topic、消费者组与消息查询。
 
-命令行直接取数据：
+登录是必填的。2.1.0 只在 `rocketmq.config.loginRequired=true` 时初始化账号存储（compose 中设 `ROCKETMQ_CONFIG_LOGINREQUIRED=true`）；为 `false` 时登录接口直接抛 `NullPointerException`（`fileBasedUserInfoStore is null`）。容器启动时由 `deploy/rocketmq/dashboard-entrypoint.sh` 把环境变量写成 `${rocketmq.config.dataPath}/users.properties`（角色为管理员），改账号需改 `rocketmq.properties` 后重建容器。
+
+命令行取数据要先登录拿会话 Cookie。`-u` Basic Auth 不适用，服务端只认 session：
 
 ```bash
-curl -s -u rocketmq:1234567 http://127.0.0.1:8082/cluster/list.query
+# 1. 取 CSRF token，同时写入 XSRF-TOKEN cookie
+curl -s -c /tmp/rmq.jar http://127.0.0.1:8082/rocketmq-dashboard/csrf-token
+# 2. 登录，token 从 cookie 中取
+curl -s -b /tmp/rmq.jar -c /tmp/rmq.jar \
+  -H 'Content-Type: application/json' \
+  -H "X-XSRF-TOKEN: $(awk '/XSRF-TOKEN/{print $NF}' /tmp/rmq.jar)" \
+  -d '{"username":"<ROCKETMQ_DASHBOARD_USER>","password":"<ROCKETMQ_DASHBOARD_PASSWORD>"}' \
+  http://127.0.0.1:8082/login/login.do
+# 3. 带会话查询
+curl -s -b /tmp/rmq.jar http://127.0.0.1:8082/cluster/list.query
 # brokerAddrs 应为 host.docker.internal:10911，brokerActive 为 true
 ```
 
@@ -175,14 +206,18 @@ dashboard 与 broker 都声明了 `extra_hosts: host.docker.internal:host-gatewa
 | 现象 | 原因与处理 |
 | --- | --- |
 | `Can't connect to MySQL server on ...:3306` | `claim-db` 未启动或不是 healthy；`docker compose ps` 确认，`docker compose logs claim-db` 看初始化日志 |
-| `Access denied for user 'root'` | 密码不是 `.env` 当前值；改完 `.env` 需 `clean`（删卷）再 `start` 才生效 |
-| 改了 `.env` 密码但仍是旧密码可用 | 未删卷重启，MySQL 沿用已初始化数据；用 `./scripts/docker-clean.sh` 再启动；或用库内 `ALTER USER` 改（见上文） |
-| `docker compose config` 报缺少变量 | `deploy/.env` 未创建或 `MYSQL_ROOT_PASSWORD` 为空，参考 `.env.example` |
+| `Access denied for user 'root'` | 密码不是 `mysql.properties` 当前值；改完需 `clean`（删卷）再 `start` 才生效 |
+| 改了 `mysql.properties` 密码但仍是旧密码可用 | 未删卷重启，MySQL 沿用已初始化数据；用 `./scripts/docker-clean.sh` 再启动；或用库内 `ALTER USER` 改（见上文） |
+| `env file ... not found` / `docker compose config` 报文件不存在 | `deploy/properties/` 下缺少对应 `<组件>.properties`；补齐后重试 |
 | `Port is already allocated` | 宿主机端口被本机已有服务占用（3306 尤其常见，如本机自装 MySQL）。`lsof -nP -iTCP:<端口> -sTCP:LISTEN` 找到占用进程并停掉，不用改端口绕过 |
 | 客户端连上 namesrv 但发消息超时 | 拿到的 broker 地址不可达；确认 `brokerIP1` 是本机可达地址，`mqadmin clusterList` 中 `ACTIVATED` 为 `true` |
+| dashboard 登录报 500 / 日志 `NullPointerException ... fileBasedUserInfoStore is null` | 2.1.0 在 `loginRequired=false` 时登录接口空指针；确认 `ROCKETMQ_CONFIG_LOGINREQUIRED=true` 且 `rocketmq.properties` 里账号非空，然后重建容器 |
+| dashboard 登录提示 `Bad username or password!` | 账号密码与 `rocketmq.properties` 不一致；改完文件需重建 dashboard 容器 |
+| dashboard 接口返回 `302` 跳 `/#/login` | 未登录或会话过期；按上文先取 CSRF token 再登录，带上 Cookie 访问 |
 | dashboard 能打开但集群列表为空 / 日志 `RemotingConnectException` | dashboard 解析不到 `host.docker.internal`；确认该服务有 `extra_hosts: host.docker.internal:host-gateway` 且已重建容器 |
 | 主机名解析出 `198.18.x.x` | 该名字在 compose 网络中不存在，落到了外部 DNS 代理；改用完整服务名 |
 | MySQL 报 `Public Key Retrieval is not allowed` | JDBC URL 缺 `allowPublicKeyRetrieval=true` |
+| Redis 报 `NOAUTH Authentication required` | 未带密码；`redis-cli` 加 `-a`，Spring 配置 `spring.data.redis.password` |
 
 ## 相关文档
 

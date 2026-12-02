@@ -6,12 +6,13 @@ Claim Integration Platform 的 Agent 入口，Java 17 工程。本文件定义�
 
 | 路径 | 内容 |
 | --- | --- |
-| `services/` | 五个业务服务子目录，当前均未初始化工程 |
+| `services/` | 五个业务服务子目录；`claim-application-service` 已建 DDD 架构骨架（`REQ-002`），其余未初始化工程 |
 | `gateway/` | 统一接入网关 |
-| `foundation/` | 公共基础组件 |
+| `foundation/` | 公共基础组件：`foundation-common`（响应体、错误码契约、业务异常，纯 JDK）、`foundation-web`（统一异常处理自动配置） |
 | `frontend/claim-console/` | 运营管理前端 |
-| `deploy/` | 部署及环境配置；本地组件连接方式见 `deploy/README.md` |
+| `deploy/` | 部署及环境配置；MySQL 初始化脚本在 `deploy/mysql/init/`，本地组件连接方式见 `deploy/README.md` |
 | `docs/` | 项目文档，含 Spec Coding 实践指南 |
+| `docs/arch/` | 各业务服务的架构说明文档（数据模型、状态机、交互流程） |
 | `pom.xml` | 根 Maven 工程，packaging `pom` |
 | `spec/` | Spec Coding 文档 |
 | `spec/shared/GLOBAL.md` | 全局约束，常驻加载 |
